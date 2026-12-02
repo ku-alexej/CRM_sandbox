@@ -18,18 +18,22 @@ docker compose down
 docker compose down -v
 ```
  
-Run the backend without Docker (needs a local PostgreSQL; set `DATABASE_URL`, default
-`postgres://crm:crm@localhost:5432/crm`):
+For local development, use Node.js 22, the version used by both containers and CI.
+To run the backend directly, set `DB_URL` to an existing PostgreSQL database. The default,
+`postgres://aleskei:fox@localhost:5432/crm`, also works with the database started by `docker compose up -d db`.
 ```
 cd backend
 npm install
 npm run build
 npm start
 ```
+
+In another terminal, run `npm install && npm run dev` from `frontend/`.
+The frontend connects to `http://localhost:3000` by default. Set `VITE_API_URL` to use another API address.
  
 ## 2. Database and demo data
 The database schema is created automatically: migrations from `backend/migrations/*.sql` are applied when the
-backend starts (applied files are stored in the `schema_migrations` table). The backend retries the connection for
+backend starts (applied filenames are stored in the `migrations` table). The backend retries the connection for
 up to ~60 seconds while the database container is starting. A fresh database is empty.
  
 Load the demo data (5 columns: Name, Company, Phone, Birth Date, Score + 500 contacts). The data is deterministic,
@@ -47,12 +51,19 @@ cd backend
 npm install
 npm test
 ```
-Unit tests (Jest, no database needed) cover value validation by column type and the contacts service.
- 
-CI (`.github/workflows/ci.yml`) runs on every push and pull request to `main` / `master`, with Node.js 20.
+Backend unit tests (Jest) cover typed values, contacts and columns without a database.
+
+To run the API integration tests with PostgreSQL, start `docker compose up -d db` from the repository root,
+then run `npm run test:e2e` from `backend/`. Each suite **drops and recreates `crm_test`** on the server
+selected by `DB_URL`. The database user needs permission to do both.
+
+From `frontend/`, run `npm install && npm test` for the Vitest suite. It covers loading contacts,
+infinite scroll, cell editing, date formatting and API requests.
+
+CI runs all three suites on pushes and pull requests to `main` or `master`. The integration job uses PostgreSQL 15.
  
 ## 4. Main technical choices
-- **JSONB instead of EAV.** `contacts(id, created_at, data jsonb)` with `data = {"<columnId>": value}`, plus
+- **JSONB instead of EAV.** `contacts(id, data jsonb)` with `data = {"<columnId>": value}`, plus
   `columns(id, name, type, position)`. A contact is read as one row without JOINs, deleting a column is
   `data - key`, adding a column needs no migration. The backend validates values on write (`cleanValue`).
 - **Pagination runs in PostgreSQL** (`limit/offset` in `ContactsService.getAll`).
@@ -66,8 +77,8 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request to `main` / 
 Architecture:
 ```
 backend/
-  migrations/001_init.sql             database schema
-  src/database/db.service.ts          DB connection + migration runner
+  migrations/001_initial.sql          database schema
+  src/db/db.service.ts                DB connection + migration runner
   src/contacts/                       controller, service, validation, tests
   src/columns/columns.controller.ts   columns CRUD + reorder
   src/seed.ts                         seed command
@@ -78,7 +89,7 @@ frontend/src/
   styles.css
 .github/workflows/ci.yml              CI
 ```
-Request flow: `Controller -> Service -> DbService -> PostgreSQL`.
+Contact requests go through `ContactsService`. The columns controller calls `DbService` directly.
  
 ### API
 | Method | URL | Description |
@@ -102,17 +113,17 @@ Request flow: `Controller -> Service -> DbService -> PostgreSQL`.
 | Add / rename / delete column | Done | `App.jsx`, `columns.controller.ts` |
 | Reorder columns (drag-and-drop) | Done | `Table.jsx`, `PATCH /columns/reorder` |
 | Add / edit / delete contact | Done | `App.jsx`, `contacts.service.ts` |
-| Column types text / number / date / phone | Done | `INPUT_TYPE` in `Table.jsx`, `cleanValue` in `contacts.query.ts` |
+| Column types text / number / date / phone | Done | `INPUT_TYPE` in `Table.jsx`, `cleanValue` in `contacts.validate.ts` |
+| Dates displayed and edited as `DD.MM.YYYY`, stored as `YYYY-MM-DD` | Done | `Table.jsx`, `contacts.validate.ts` |
 | Persistence in PostgreSQL | Done | `docker-compose.yml`, volume `pgdata` |
 | Migrations and seed (500 contacts) | Done | `migrations/`, `seed.ts` |
 | Docker Compose (frontend, backend, db) | Done | `docker-compose.yml` |
-| Unit tests + CI | partial coverage | `*.ts`, `ci.yml` |
+| Backend unit tests, API integration tests and frontend tests | Run in CI | `backend/src/`, `backend/test/`, `frontend/src/`, `.github/workflows/ci.yml` |
 | Filters and sorting | Not released | |
  
 ## 6. Known limitations
 - A column type cannot be changed after creation.
-- Phone type check only symbols inside phone number.
-- Date type shows different format and use browser's language. 
+- Phone validation checks length and allowed characters. Country-specific numbering rules are not enforced.
 - `limit/offset` pagination may shift if the data is changed by someone else while scrolling, and it gets slower on
   very large tables.
 - `reorder` and column deletion run several queries without a transaction; `PATCH /contacts/:id` reads, modifies
@@ -130,7 +141,7 @@ Request flow: `Controller -> Service -> DbService -> PostgreSQL`.
 4. Atomic cell update (`data = data || $1`) to avoid lost updates.
 5. DTO for transfer and validation information.
 6. Proper modals and error messages instead of `alert` / `prompt`, and a loading state.
-7. Production frontend image (Vite build served by nginx) and frontend tests.
+7. Production frontend image (Vite build served by nginx).
 8. Change a column type with conversion of existing values.
 
 ## 8. AI tools used
@@ -139,4 +150,4 @@ Request flow: `Controller -> Service -> DbService -> PostgreSQL`.
 - GitHub Copilot: accelerating code generation and debugging during application startup.
 
 ## 9. Time spent
-Approximately 4 hours 10 min
+Approximately 4 hours 10 min to build MVP
